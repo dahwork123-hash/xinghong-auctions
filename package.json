@@ -1,0 +1,9 @@
+{
+  "name": "xinghong-auctions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test scripts/site-data.test.mjs scripts/crypto.test.mjs",
+    "refresh": "node scripts/refresh.mjs"
+  }
+}
