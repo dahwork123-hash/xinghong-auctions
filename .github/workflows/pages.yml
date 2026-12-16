@@ -1,4 +1,5 @@
 name: Deploy GitHub Pages
+# Pages source is GitHub Actions (repository Settings → Pages).
 
 on:
   push:
