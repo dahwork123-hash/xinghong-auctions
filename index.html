@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
   <meta name="robots" content="noindex" />
-  <meta name="description" content="星鴻拍賣資料庫。內容已加密，需通行密碼才能閱讀。" />
+  <meta name="description" content="重慶阿里拍賣商業用房資料庫。預設看純資產交易，可切換司法拍賣對照。內容已加密。" />
   <meta name="theme-color" content="#f5efe6" />
   <title>星鴻拍賣資料庫</title>
   <link rel="icon" href="favicon.svg" />
@@ -16,7 +16,7 @@
     <form class="login-card" id="login-form">
       <div class="brand">星鴻拍賣資料庫</div>
       <h1>請輸入通行密碼</h1>
-      <p class="muted">重慶渝北區商業用房的司法拍賣資料。密碼只在這台瀏覽器解開加密檔，不會上傳；按登出就會清掉。</p>
+      <p class="muted">重慶阿里拍賣商業用房資料庫（預設：純資產交易，可切換司法拍賣對照）。密碼只在這台瀏覽器解開加密檔，不會上傳；按登出就會清掉。</p>
       <label class="sr-only" for="username">名稱</label>
       <input id="username" name="username" autocomplete="username" value="星鴻拍賣資料庫" readonly class="sr-only" />
       <label class="field" for="login-password">
@@ -32,13 +32,19 @@
   <div id="app" hidden>
     <header class="topbar">
       <a class="brand" href="#/">星鴻拍賣資料庫</a>
+      <div class="source-switch" id="source-switch" role="radiogroup" aria-label="資料來源">
+        <button type="button" data-source="zc" aria-pressed="true">純資產交易</button>
+        <button type="button" data-source="sf" aria-pressed="false">司法拍賣（渝北對照）</button>
+        <button type="button" data-source="all" aria-pressed="false">全部合併</button>
+      </div>
       <nav class="tabs" aria-label="主要">
-        <a href="#/" data-route="list">拍賣資料庫</a>
-        <a href="#/stats" data-route="stats">統計分析</a>
-        <a href="#/investigate" data-route="investigate">待調查</a>
-        <a href="#/relist" data-route="relist">疑似重拍</a>
-        <a href="#/guide" data-route="guide">使用說明</a>
-        <a href="#/history" data-route="history">版本紀錄</a>
+        <a href="#/" data-route="overview">一、行政區 × 類型</a>
+        <a href="#/agencies" data-route="agencies">二、拍賣公司</a>
+        <a href="#/list" data-route="list">三、參考資料庫</a>
+        <a href="#/guide" data-route="guide" class="secondary">使用說明</a>
+        <a href="#/investigate" data-route="investigate" class="secondary">待調查</a>
+        <a href="#/relist" data-route="relist" class="secondary">疑似重拍</a>
+        <a href="#/history" data-route="history" class="secondary">版本紀錄</a>
       </nav>
       <div class="top-actions">
         <button type="button" id="logout-btn" class="btn btn-ghost sm">登出</button>

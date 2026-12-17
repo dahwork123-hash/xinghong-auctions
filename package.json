@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test scripts/site-data.test.mjs scripts/crypto.test.mjs",
+    "test": "node --test scripts/site-data.test.mjs scripts/crypto.test.mjs tests/v2.test.mjs",
     "refresh": "node scripts/refresh.mjs"
   }
 }

@@ -1,41 +1,64 @@
 import { CONFIG } from "./config.js";
 import { decryptJson } from "./crypto.js";
+import {
+  asRows,
+  countOrDash,
+  dimensionChoices,
+  filterItems,
+  groupsRows,
+  joinField,
+  lowSample,
+  metricsFor,
+  moneyOrDash,
+  perSqm,
+  perSqmMonth,
+  rateFraction,
+  rateText,
+  rentLine,
+  rowHeading,
+  sortRows,
+  sourceItems,
+  sourceLabel,
+  statView,
+  uniqueSorted,
+  unitPriceLine,
+  yieldText,
+} from "./view-model.js";
 
 const PASS_KEY = "xinghong-auction.sessionPassword";
-const DATA_STATUSES = ["正常", "待確認", "人工複核", "資料異常"];
-const HISTORY = [
-  {
-    date: "2026-12-16",
-    title: "初版",
-    body: "上線渝北區商業用房司法拍賣資料庫。列表可搜尋與篩選，每筆標的有詳細頁。成交單價只統計拍成，確認一樓和房號推算分開，樣本未滿 5 筆會提示。建築面積明顯不合理的標的標成資料異常，不進入單價。資料以加密檔放在 GitHub Pages，瀏覽器輸入通行密碼後才解開。",
-  },
-];
-const TYPE_COLORS = {
-  "一樓獨立臨街商鋪": "#e8a838",
-  "一樓商鋪（臨街/底商待確認）": "#f2c14e",
-  "商場內部商鋪": "#e7a3b8",
-  "多樓層商鋪": "#c7b0ea",
-  "三樓以上商鋪": "#6eb0e0",
-  "樓層未確認": "#d98b8b",
-  "寫字樓": "#7fd1c7",
-  "其他資產": "#8fd18a",
-};
-const FALLBACK = ["#f0a06a", "#c7b0ea", "#8fd18a", "#e7a3b8"];
+const SOURCE_KEY = "xinghong-auction.source";
 const TITLES = {
-  list: "拍賣資料庫",
-  stats: "統計分析",
+  overview: "行政區 × 資產類型",
+  agencies: "拍賣公司",
+  list: "參考資料庫",
+  item: "標的",
+  guide: "使用說明",
   investigate: "待調查",
   relist: "疑似重拍",
-  guide: "使用說明",
   history: "版本紀錄",
-  item: "標的",
 };
 
 const state = {
   site: null,
-  route: "list",
+  route: "overview",
   id: "",
-  filters: { q: "", type: "", status: "", dataStatus: "" },
+  source: "zc",
+  sourceReady: false,
+  dimension: "by_district_class_type",
+  routeKey: "",
+  filters: {
+    q: "",
+    district: "",
+    assetClass: "",
+    assetType: "",
+    status: "",
+    lease: "",
+    floor: "",
+    rental: "",
+    agency: "",
+  },
+  agencyQuery: "",
+  agencySort: { key: "total", dir: "desc" },
 };
 
 function $(id) { return document.getElementById(id); }
@@ -57,14 +80,6 @@ function h(tag, attrs = {}, children = []) {
   return node;
 }
 
-function typeColor(type, index = 0) {
-  return TYPE_COLORS[type] || FALLBACK[index % FALLBACK.length];
-}
-
-function norm(value) {
-  return String(value || "").trim().toLowerCase().replace(/\s+/g, "");
-}
-
 function safeUrl(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
@@ -76,47 +91,64 @@ function safeUrl(value) {
   }
 }
 
-function badge(text, kind) {
-  return h("span", { class: "badge badge-" + kind, text });
-}
-
-function statusBadge(status) {
-  const kind = status === "拍成" || status === "正常" ? "ok"
-    : status === "人工複核" ? "wait"
-    : status === "待確認" ? "amber"
-    : "muted";
-  return badge(status, kind);
-}
-
-function dataBadge(item) {
-  const status = item.data_status;
-  const kind = status === "正常" ? "ok" : status === "人工複核" ? "wait" : "amber";
-  return badge(status, kind);
-}
-
 function parseRoute() {
   const raw = (location.hash || "#/").replace(/^#/, "");
   const path = raw.startsWith("/") ? raw : "/" + raw;
   const parts = path.split("/").filter(Boolean);
   if (parts[0] === "item" && parts[1]) return { route: "item", id: decodeURIComponent(parts[1]) };
   const map = {
-    stats: "stats",
+    agencies: "agencies",
+    list: "list",
+    db: "list",
+    guide: "guide",
     investigate: "investigate",
     relist: "relist",
-    guide: "guide",
     history: "history",
+    overview: "overview",
+    stats: "overview",
   };
-  return { route: map[parts[0]] || "list", id: "" };
+  return { route: map[parts[0]] || "overview", id: "" };
 }
 
-function matches(item, ignoreType = false) {
-  const needle = norm(state.filters.q);
-  if (needle && !String(item.search || "").includes(needle)) return false;
-  if (!ignoreType && state.filters.type && item.asset_type !== state.filters.type) return false;
-  if (state.filters.status && item.status !== state.filters.status) return false;
-  if (state.filters.dataStatus === "資料異常") return item.anomaly;
-  if (state.filters.dataStatus && item.data_status !== state.filters.dataStatus) return false;
-  return true;
+function currentItems() {
+  return sourceItems(state.site?.items || [], state.source);
+}
+
+function badge(text, kind) {
+  return h("span", { class: "badge badge-" + kind, text });
+}
+
+function statusBadge(status) {
+  const kind = status === "拍成" || status === "正常" ? "ok"
+    : status === "人工複核" || status === "待確認" ? "wait"
+    : "muted";
+  return badge(status || "—", kind);
+}
+
+function tagsFor(item) {
+  const tags = [];
+  if (item.is_rental_listing) tags.push(badge("租賃權", "amber"));
+  if (item.is_first_floor || item.floor_group === "一樓") tags.push(badge("一樓", "ok"));
+  if (item.lease_status === "已出租") tags.push(badge("已出租", "ok"));
+  else if (item.lease_status === "未出租") tags.push(badge("未出租", "muted"));
+  else if (item.lease_status) tags.push(badge(item.lease_status, "amber"));
+  if (item.anomaly) tags.push(badge("資料異常", "bad"));
+  return tags;
+}
+
+function coverageBanner() {
+  const notice = state.site.meta?.v2?.coverage_notice || state.site.meta?.scope_text || "";
+  return h("div", { class: "banner notice" }, [
+    h("span", { class: "badge badge-ok", text: sourceLabel(state.source) }),
+    notice ? h("p", { text: notice }) : null,
+  ]);
+}
+
+function pageHead(title, lead) {
+  return h("header", { class: "page-head" }, [
+    h("h1", { text: title }),
+    lead ? h("p", { class: "lead", text: lead }) : null,
+  ]);
 }
 
 function setActiveTab() {
@@ -127,10 +159,18 @@ function setActiveTab() {
     if (on) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  const title = state.route === "item" && state.site?.details?.[state.id]
+  const name = state.route === "item" && state.site?.details?.[state.id]
     ? state.site.details[state.id].title
-    : TITLES[state.route] || "拍賣資料庫";
-  document.title = title + "｜星鴻拍賣資料庫";
+    : TITLES[state.route] || "星鴻拍賣資料庫";
+  document.title = name + "｜星鴻拍賣資料庫";
+}
+
+function syncSource() {
+  for (const button of document.querySelectorAll("#source-switch [data-source]")) {
+    const on = button.dataset.source === state.source;
+    button.classList.toggle("active", on);
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+  }
 }
 
 function showLogin() {
@@ -153,399 +193,320 @@ function setLoginMessage(error, status) {
   note.textContent = status || "";
 }
 
-function entryCard(item) {
-  return h("a", { class: "entry", href: "#/item/" + encodeURIComponent(item.id) }, [
-    h("div", { class: "entry-top" }, [
-      h("span", { class: "qid", text: item.id }),
-      h("span", { class: "badges" }, [
-        statusBadge(item.status),
-        dataBadge(item),
-        item.anomaly ? badge("資料異常", "bad") : null,
-        item.relist_group ? badge(item.relist_group, "muted") : null,
+function captureFocus(page) {
+  const el = document.activeElement;
+  if (!el || !page.contains(el)) return null;
+  return { id: el.id, label: el.getAttribute("aria-label"), caret: el.selectionStart };
+}
+
+function restoreFocus(page, saved) {
+  if (!saved) return;
+  const el = (saved.id && page.querySelector("#" + CSS.escape(saved.id)))
+    || (saved.label && page.querySelector('[aria-label="' + saved.label.replaceAll('"', "") + '"]'));
+  if (!el) return;
+  el.focus();
+  if (saved.caret != null && el.setSelectionRange) {
+    try { el.setSelectionRange(saved.caret, saved.caret); } catch { /* number inputs */ }
+  }
+}
+
+function selectBox(id, label, value, options, onChange) {
+  const node = h("select", { id, "aria-label": label, onchange: (event) => onChange(event.target.value) }, [
+    h("option", { value: "", text: label }),
+    ...options.map((option) => h("option", { value: option.value, text: option.label })),
+  ]);
+  node.value = value || "";
+  return node;
+}
+
+function kpi(label, value, note, warn) {
+  return h("article", { class: "kpi" + (warn ? " warn-card" : "") }, [
+    h("div", { class: "label", text: label }),
+    h("div", { class: "num", text: value }),
+    note ? h("div", { class: "sub", text: note }) : null,
+  ]);
+}
+
+function statNote(stat, extra) {
+  const view = statView(stat);
+  const bits = [];
+  if (extra) bits.push(extra);
+  if (view.n != null) bits.push("樣本 " + view.n);
+  if (view.warning) bits.push(view.warning);
+  else if (view.n != null && view.n < 5) bits.push("未滿 5 筆，僅供參考");
+  return bits.join(" · ");
+}
+
+function renderOverview(page) {
+  const bucket = metricsFor(state.site, state.source);
+  const overall = bucket.overall || {};
+  const section1 = bucket.section1 || {};
+  const choices = dimensionChoices(section1);
+  if (!choices.some((choice) => choice.key === state.dimension)) state.dimension = choices[0]?.key || "by_district";
+  const sold = statView(overall.sold_unit);
+  const soldFirst = statView(overall.sold_unit_first_floor);
+  const soldOther = statView(overall.sold_unit_non_first_floor);
+  const failedOpen = statView(overall.failed_open_unit);
+  const failedFirst = statView(overall.failed_open_unit_first_floor);
+  const rent = statView(overall.rent_per_sqm_month);
+  const yieldStat = statView(overall.gross_yield);
+
+  page.replaceChildren(h("div", { class: "wrap wide" }, [
+    pageHead("一、行政區 × 資產類型", "單位是平方米，單價是人民幣元／㎡。成交單價只算拍成，並且不含租賃權。流拍開價只算流標。租金未知顯示「—」，不顯示 0。樣本未滿 5 筆會標出來。"),
+    coverageBanner(),
+    h("div", { class: "kpis" }, [
+      kpi("總場次", countOrDash(overall.total), "租賃權 " + countOrDash(overall.rental_listing_count)),
+      kpi("拍成", countOrDash(overall.sold), "拍成率 " + rateText(overall.sold_rate)),
+      kpi("流標", countOrDash(overall.failed)),
+      kpi("中止／撤回／待確認", countOrDash(overall.other)),
+      kpi("成交單價中位數", perSqm(sold.median), statNote(overall.sold_unit, "平均 " + perSqm(sold.mean)), lowSample(overall.sold_unit)),
+      kpi("一樓成交單價", perSqm(soldFirst.median), statNote(overall.sold_unit_first_floor), lowSample(overall.sold_unit_first_floor)),
+      kpi("非一樓成交單價", perSqm(soldOther.median), statNote(overall.sold_unit_non_first_floor), lowSample(overall.sold_unit_non_first_floor)),
+      kpi("流拍開價中位數", perSqm(failedOpen.median), statNote(overall.failed_open_unit, "平均 " + perSqm(failedOpen.mean)), lowSample(overall.failed_open_unit)),
+      kpi("一樓流拍開價", perSqm(failedFirst.median), statNote(overall.failed_open_unit_first_floor), lowSample(overall.failed_open_unit_first_floor)),
+      kpi("每㎡月租金中位數", perSqmMonth(rent.median), statNote(overall.rent_per_sqm_month, "平均 " + perSqmMonth(rent.mean)), lowSample(overall.rent_per_sqm_month)),
+      kpi("年化回報率中位數", yieldText(yieldStat.median) + (overall.yield_is_estimated && yieldText(yieldStat.median) !== "—" ? " 推算" : ""), statNote(overall.gross_yield, (overall.yield_is_estimated ? "推算 · " : "") + "平均 " + yieldText(yieldStat.mean)), lowSample(overall.gross_yield)),
+      kpi("平均出價／圍觀／報名", [countOrDash(scalar(overall.avg_bids)), countOrDash(scalar(overall.avg_views)), countOrDash(scalar(overall.avg_signups))].join(" / ")),
+    ]),
+    h("div", { class: "pills", role: "tablist", "aria-label": "統計分組" }, choices.map((choice) => h("button", {
+      type: "button",
+      class: state.dimension === choice.key ? "active" : "",
+      onclick: () => { state.dimension = choice.key; render(); },
+    }, [choice.label]))),
+    metricsTable(asRows(section1[state.dimension]), state.dimension),
+  ]));
+}
+
+function scalar(value) {
+  if (value && typeof value === "object") {
+    const view = statView(value);
+    return view.mean ?? view.median;
+  }
+  return value;
+}
+
+function sampleCell(stat) {
+  const view = statView(stat);
+  const warn = lowSample(stat);
+  return h("td", { class: warn ? "warn-cell" : "", title: view.warning || "" }, [
+    view.n == null ? "—" : String(view.n),
+    warn ? h("span", { class: "badge-warn", text: "未滿5" }) : null,
+  ]);
+}
+
+function moneyCells(stat, format, extremes) {
+  const view = statView(stat);
+  const cells = [sampleCell(stat), h("td", { text: format(view.mean) }), h("td", { text: format(view.median) })];
+  if (extremes) cells.push(h("td", { text: format(view.max) }), h("td", { text: format(view.min) }));
+  return cells;
+}
+
+function metricsTable(rows, dimension) {
+  const colCount = 27;
+  const head = h("thead", {}, [
+    h("tr", {}, [
+      h("th", { class: "label", rowspan: "2", text: "分組" }),
+      h("th", { class: "group", colspan: "5", text: "數量" }),
+      h("th", { class: "group", colspan: "5", text: "成交單價（元／㎡，僅拍成且排除租賃權）" }),
+      h("th", { class: "group", colspan: "5", text: "流拍開價單價（元／㎡，僅流標且排除租賃權）" }),
+      h("th", { class: "group", colspan: "3", text: "租金（元／㎡／月）" }),
+      h("th", { class: "group", colspan: "5", text: "回報率（推算）" }),
+      h("th", { class: "group", colspan: "3", text: "投標資訊" }),
+    ]),
+    h("tr", {}, [
+      "總場次", "拍成", "流標", "中止/撤回/待確認", "拍成率",
+      "樣本", "平均", "中位數", "最高", "最低",
+      "樣本", "平均", "中位數", "最高", "最低",
+      "樣本", "平均", "中位數",
+      "樣本", "平均", "中位數", "最高", "最低",
+      "平均出價", "平均圍觀", "平均報名",
+    ].map((label) => h("th", { text: label }))),
+  ]);
+  const body = h("tbody");
+  if (!rows.length) {
+    body.append(h("tr", {}, [h("td", { colspan: String(colCount), text: "這個來源還沒有這一組統計。" })]));
+  } else {
+    let lastDistrict = null;
+    for (const row of rows) {
+      if (groupsRows(dimension) && row.district && row.district !== lastDistrict) {
+        lastDistrict = row.district;
+        body.append(h("tr", { class: "group-row" }, [
+          h("th", { colspan: String(colCount), text: row.district }),
+        ]));
+      }
+      const yieldFormat = (value) => {
+        const text = yieldText(value);
+        return text !== "—" && row.yield_is_estimated ? text + " 推算" : text;
+      };
+      body.append(h("tr", {}, [
+        h("td", { class: "label", text: rowHeading(row) }),
+        h("td", { text: countOrDash(row.total) }),
+        h("td", { text: countOrDash(row.sold) }),
+        h("td", { text: countOrDash(row.failed) }),
+        h("td", { text: countOrDash(row.other) }),
+        h("td", { text: rateText(row.sold_rate) }),
+        ...moneyCells(row.sold_unit, perSqm, true),
+        ...moneyCells(row.failed_open_unit, perSqm, true),
+        ...moneyCells(row.rent_per_sqm_month, perSqmMonth, false),
+        ...moneyCells(row.gross_yield, yieldFormat, true),
+        h("td", { text: countOrDash(scalar(row.avg_bids)) }),
+        h("td", { text: countOrDash(scalar(row.avg_views)) }),
+        h("td", { text: countOrDash(scalar(row.avg_signups)) }),
+      ]));
+    }
+  }
+  return h("div", { class: "table-scroll" }, [h("table", { class: "data" }, [head, body])]);
+}
+
+function renderAgencies(page) {
+  const bucket = metricsFor(state.site, state.source);
+  const query = state.agencyQuery.trim().toLowerCase();
+  let rows = (bucket.section2_agencies || []).filter((row) => {
+    if (!query) return true;
+    return [row.agency, joinField(row.consignors), joinField(row.districts)].join(" ").toLowerCase().includes(query);
+  });
+  rows = sortRows(rows, state.agencySort.key, state.agencySort.dir);
+  const search = h("input", {
+    id: "agency-q",
+    type: "search",
+    value: state.agencyQuery,
+    placeholder: "搜尋拍賣公司、委託單位或行政區",
+    "aria-label": "搜尋拍賣公司",
+    oninput: (event) => { state.agencyQuery = event.target.value; render(); },
+  });
+  page.replaceChildren(h("div", { class: "wrap wide" }, [
+    pageHead("二、拍賣公司（處置單位）", "點公司名稱會到參考資料庫，只留下這一家。拍成率旁邊的條是這一列的成交占比。"),
+    coverageBanner(),
+    h("section", { class: "card filters" }, [h("div", { class: "filter-row" }, [search])]),
+    h("div", { class: "table-scroll" }, [
+      h("table", { class: "data agencies" }, [
+        h("thead", {}, [h("tr", {}, [
+          ["agency", "拍賣公司（處置單位）"],
+          ["consignors", "委託單位"],
+          ["districts", "涵蓋行政區"],
+          ["total", "總場次"],
+          ["sold", "拍成"],
+          ["failed", "流標"],
+          ["other", "中止/撤回/待確認"],
+          ["sold_rate", "拍成率"],
+        ].map(([key, label]) => h("th", { class: key === "agency" ? "label" : "" }, [
+          h("button", { type: "button", class: "sort-btn", onclick: () => toggleAgencySort(key) }, [
+            label + (state.agencySort.key === key ? (state.agencySort.dir === "asc" ? " ↑" : " ↓") : ""),
+          ]),
+        ])))]),
+        h("tbody", {}, rows.length ? rows.map((row) => {
+          const fraction = rateFraction(row.sold_rate);
+          return h("tr", {}, [
+            h("td", { class: "label" }, [
+              h("button", {
+                type: "button",
+                class: "sort-btn",
+                onclick: () => openAgency(row.agency),
+              }, [row.agency || "—"]),
+            ]),
+            h("td", { class: "title", text: joinField(row.consignors) }),
+            h("td", { class: "title", text: joinField(row.districts) }),
+            h("td", { text: countOrDash(row.total) }),
+            h("td", { text: countOrDash(row.sold) }),
+            h("td", { text: countOrDash(row.failed) }),
+            h("td", { text: countOrDash(row.other) }),
+            h("td", {}, [
+              h("span", { class: "bar", "aria-hidden": "true" }, [
+                h("span", { style: "width:" + Math.max(0, Math.min(100, (fraction || 0) * 100)) + "%" }),
+              ]),
+              rateText(row.sold_rate),
+            ]),
+          ]);
+        }) : [h("tr", {}, [h("td", { colspan: "8", text: "這個來源沒有拍賣公司統計。" })])]),
       ]),
     ]),
-    h("h2", { class: "qtext", text: item.title }),
-    h("div", { class: "row-sub" }, [
-      h("span", { class: "pill", text: item.asset_type }),
-      h("span", { class: "pill", text: item.stage }),
-    ]),
-    h("p", { class: "snippet", text: [item.address, item.court].filter(Boolean).join(" · ") || "—" }),
-    h("p", { class: "metrics" }, [
-      h("span", { text: item.price_label + " " + item.price_text }),
-      h("span", { text: "單價 " + item.unit_text }),
-      h("span", { text: "評估比 " + item.ratio_text }),
-    ]),
-    h("p", { class: "metrics quiet" }, [
-      h("span", { text: "樓層 " + item.floor_label }),
-      h("span", { text: "面積 " + item.area_text }),
-      h("span", { text: "結束 " + (item.end_date || "—") }),
-    ]),
-  ]);
-}
-
-function paintEntry(card, item) {
-  const pill = card.querySelector(".pill");
-  if (pill) pill.style.boxShadow = "inset 3px 0 0 " + typeColor(item.asset_type);
-}
-
-function reviewCard(item) {
-  const card = h("a", { class: "entry", href: "#/item/" + encodeURIComponent(item.id) }, [
-    h("div", { class: "entry-top" }, [
-      h("span", { class: "qid", text: item.id }),
-      h("span", { class: "badges" }, [
-        statusBadge(item.status),
-        h("span", { class: "pill", text: item.asset_type }),
-      ]),
-    ]),
-    h("h2", { class: "qtext", text: item.title }),
-    h("p", { class: "metrics" }, [
-      h("span", { text: item.price_label + " " + item.price_text }),
-      h("span", { text: "單價 " + item.unit_text }),
-      h("span", { text: "評估比 " + item.ratio_text }),
-    ]),
-    h("p", { class: "metrics quiet" }, [
-      h("span", { text: "樓層 " + item.floor_label }),
-      h("span", { text: "面積 " + item.area_text }),
-      h("span", { text: "結束 " + (item.end_date || "—") }),
-    ]),
-    item.unconfirmed ? h("p", { class: "snippet", text: "尚未確認：" + item.unconfirmed }) : null,
-    item.flags ? h("p", { class: "snippet", text: item.flags }) : null,
-  ]);
-  return card;
-}
-
-function priceCard(block) {
-  const facts = [
-    ["平均", block.avg_text],
-    ["中位數", block.median_text],
-    ["最高", block.high_text],
-    ["最低", block.low_text],
-    ["P25", block.p25_text],
-    ["P75", block.p75_text],
-  ];
-  const priced = (block.priced || []).map((item) => h("li", {}, [
-    h("a", { href: "#/item/" + encodeURIComponent(item.id), text: item.title }),
-    h("span", { text: item.unit_text + " · " + item.floor_label }),
   ]));
-  const members = (block.members || []).map((item) => h("li", {}, [
-    h("a", { href: "#/item/" + encodeURIComponent(item.id), text: item.title }),
-    h("span", { text: [item.status, item.asset_type, item.floor_label, item.unit_text].filter(Boolean).join(" · ") }),
-  ]));
-  return h("article", { class: "card price-card" }, [
-    h("h3", { text: block.label }),
-    block.note ? h("p", { class: "note", text: block.note }) : null,
-    h("p", { class: "metrics quiet" }, [
-      h("span", { text: block.total + " 場" }),
-      h("span", { text: "拍成 " + block.sold }),
-      h("span", { text: "流標 " + block.failed }),
-      h("span", { text: "拍成率 " + block.rate_text }),
-    ]),
-    h("div", { class: "stat-grid" }, facts.map(([label, value]) => h("div", {}, [
-      h("span", { text: label }),
-      h("strong", { text: value }),
-    ]))),
-    h("p", { class: "note", text: "成交單價樣本 " + block.samples + " 筆" + (block.sold_without_unit > 0 ? "，另有 " + block.sold_without_unit + " 筆拍成沒有可用單價" : "") + "。" }),
-    block.warning ? h("p", { class: "warn", text: block.warning }) : null,
-    priced.length ? h("details", { class: "fold" }, [
-      h("summary", { text: "計入單價的拍成標的" }),
-      h("ul", { class: "mini-list" }, priced),
-    ]) : null,
-    members.length ? h("details", { class: "fold" }, [
-      h("summary", { text: "這一組全部標的（" + members.length + "）" }),
-      h("ul", { class: "mini-list" }, members),
-    ]) : null,
-  ]);
+}
+
+function toggleAgencySort(key) {
+  if (state.agencySort.key === key) state.agencySort.dir = state.agencySort.dir === "asc" ? "desc" : "asc";
+  else state.agencySort = { key, dir: key === "agency" || key === "consignors" || key === "districts" ? "asc" : "desc" };
+  render();
+}
+
+function openAgency(agency) {
+  state.filters.agency = agency || "";
+  if ((location.hash || "#/") === "#/list") render();
+  else location.hash = "#/list";
 }
 
 function renderList(page) {
-  const focus = document.activeElement;
-  const focusLabel = focus && page.contains(focus)
-    ? (focus.matches("input") ? "search" : focus.getAttribute("aria-label"))
-    : "";
-  const caret = focus && focus.matches && focus.matches("input") ? focus.selectionStart : null;
-  const { meta, items } = state.site;
-  const needle = norm(state.filters.q);
-  const typeCounts = new Map();
-  for (const item of items) {
-    if (!matches(item, true)) continue;
-    typeCounts.set(item.asset_type, (typeCounts.get(item.asset_type) || 0) + 1);
-  }
-  const totals = {
-    all: items.length,
-    sold: items.filter((item) => item.status === "拍成").length,
-    failed: items.filter((item) => item.status === "流標").length,
-    investigate: items.filter((item) => item.investigate).length,
-    groups: new Set(items.map((item) => item.relist_group).filter(Boolean)).size,
-  };
-  const filtered = items.filter((item) => matches(item));
-  const filtersClear = !state.filters.status && !state.filters.type && !state.filters.dataStatus && !needle;
-
+  const pool = currentItems();
+  const filtered = filterItems(pool, state.filters);
   const search = h("input", {
+    id: "q",
     type: "search",
     value: state.filters.q,
-    placeholder: "搜尋編號、標題、地址、法院或小區",
-    "aria-label": "搜尋編號、標題、地址、法院或小區",
-    enterkeyhint: "search",
-    oninput: (event) => {
-      state.filters.q = event.target.value;
-      render();
-    },
+    placeholder: "搜尋地址、地段、標題、拍賣公司或編號",
+    "aria-label": "搜尋地址、地段、標題或拍賣公司",
+    oninput: (event) => { state.filters.q = event.target.value; render(); },
   });
-  const typeSelect = h("select", {
-    "aria-label": "資產類型",
-    onchange: (event) => {
-      state.filters.type = event.target.value;
-      render();
-    },
-  }, [
-    h("option", { value: "", text: "所有類型" }),
-    ...meta.type_order.map((name) => h("option", { value: name, text: name, selected: state.filters.type === name || null })),
-  ]);
-  const statusSelect = h("select", {
-    "aria-label": "拍賣結果",
-    onchange: (event) => {
-      state.filters.status = event.target.value;
-      render();
-    },
-  }, [
-    h("option", { value: "", text: "所有結果" }),
-    h("option", { value: "拍成", text: "拍成", selected: state.filters.status === "拍成" || null }),
-    h("option", { value: "流標", text: "流標", selected: state.filters.status === "流標" || null }),
-  ]);
-  const dataSelect = h("select", {
-    "aria-label": "資料狀態",
-    onchange: (event) => {
-      state.filters.dataStatus = event.target.value;
-      render();
-    },
-  }, [
-    h("option", { value: "", text: "所有狀態" }),
-    ...DATA_STATUSES.map((name) => h("option", { value: name, text: name, selected: state.filters.dataStatus === name || null })),
-  ]);
-
-  function toggleStatus(next) {
-    state.filters.status = state.filters.status === next ? "" : next;
-    render();
-  }
-
-  const entries = filtered.map((item) => {
-    const card = entryCard(item);
-    paintEntry(card, item);
-    return card;
-  });
-
-  page.replaceChildren(h("div", { class: "wrap" }, [
+  const set = (key) => (value) => { state.filters[key] = value; render(); };
+  page.replaceChildren(h("div", { class: "wrap wide" }, [
+    pageHead("三、參考資料庫", "地址／地段單獨一欄，方便對照兩江新區和各行政區。租金沒有讀到就顯示「—」。"),
+    coverageBanner(),
+    state.filters.agency ? h("p", {}, [
+      h("span", { class: "chip" }, [
+        "拍賣公司：" + state.filters.agency,
+        h("button", { type: "button", class: "sort-btn", onclick: () => { state.filters.agency = ""; render(); } }, ["清除"]),
+      ]),
+    ]) : null,
     h("section", { class: "card filters" }, [
       h("div", { class: "filter-row" }, [search]),
-      h("div", { class: "filter-actions" }, [typeSelect, statusSelect, dataSelect]),
-      h("p", { class: "sync", text: "資料時間：" + meta.generated_at_text + "。" + meta.scope_text }),
-      meta.anomaly_count > 0
-        ? h("p", { class: "sync", text: meta.anomaly_count + " 筆面積或單價不合理，已標成資料異常，不計入單價。" })
-        : null,
-    ]),
-    h("div", { class: "stats" }, [
-      h("button", {
-        type: "button",
-        class: "stat" + (filtersClear ? " active" : ""),
-        onclick: () => {
-          state.filters = { q: "", type: "", status: "", dataStatus: "" };
-          render();
-        },
-      }, [h("div", { class: "label", text: "全部標的" }), h("div", { class: "num", text: String(totals.all) })]),
-      h("button", {
-        type: "button",
-        class: "stat" + (state.filters.status === "拍成" ? " active" : ""),
-        onclick: () => toggleStatus("拍成"),
-      }, [h("div", { class: "label", text: "拍成" }), h("div", { class: "num", text: String(totals.sold) })]),
-      h("button", {
-        type: "button",
-        class: "stat" + (state.filters.status === "流標" ? " active" : ""),
-        onclick: () => toggleStatus("流標"),
-      }, [h("div", { class: "label", text: "流標" }), h("div", { class: "num", text: String(totals.failed) })]),
-      h("a", { class: "stat", href: "#/investigate" }, [
-        h("div", { class: "label", text: "待調查" }),
-        h("div", { class: "num", text: String(totals.investigate) }),
-      ]),
-      h("a", { class: "stat", href: "#/relist" }, [
-        h("div", { class: "label", text: "疑似重拍" }),
-        h("div", { class: "num" }, [String(totals.groups), h("span", { class: "unit", text: " 組" })]),
+      h("div", { class: "filter-actions" }, [
+        selectBox("f-district", "所有行政區", state.filters.district, uniqueSorted(pool, "district").map((value) => ({ value, label: value })), set("district")),
+        selectBox("f-class", "所有資產大類", state.filters.assetClass, uniqueSorted(pool, "asset_class").map((value) => ({ value, label: value })), set("assetClass")),
+        selectBox("f-type", "所有資產類型", state.filters.assetType, uniqueSorted(pool, "asset_type").map((value) => ({ value, label: value })), set("assetType")),
+        selectBox("f-status", "所有狀態", state.filters.status, ["拍成", "流標", "其他"].map((value) => ({ value, label: value })), set("status")),
+        selectBox("f-lease", "有無帶租約", state.filters.lease, ["已出租", "未出租", "未知"].map((value) => ({ value, label: value })), set("lease")),
+        selectBox("f-floor", "所有樓層", state.filters.floor, ["一樓", "非一樓", "未確認"].map((value) => ({ value, label: value })), set("floor")),
+        selectBox("f-rental", "租賃權", state.filters.rental, [{ value: "only", label: "只看租賃權" }, { value: "exclude", label: "排除租賃權" }], set("rental")),
+        selectBox("f-agency", "所有拍賣公司", state.filters.agency, uniqueSorted(pool, "agency").map((value) => ({ value, label: value })), set("agency")),
       ]),
     ]),
-    h("div", { class: "stats-cat" }, meta.type_order.map((name, index) => h("button", {
-      type: "button",
-      class: "stat small" + (state.filters.type === name ? " active" : ""),
-      onclick: () => {
-        state.filters.type = state.filters.type === name ? "" : name;
-        render();
-      },
-    }, [
-      h("div", { class: "label", text: name }),
-      h("div", { class: "num", text: String(typeCounts.get(name) || 0) }),
-    ]))),
     h("p", { class: "count-line", text: "符合 " + filtered.length + " 筆" }),
     filtered.length === 0 ? h("p", { class: "empty", text: "沒有符合的標的。" }) : null,
-    h("div", { class: "entries" }, entries),
-  ]));
-
-  page.querySelectorAll(".stats-cat .stat").forEach((button, index) => {
-    const name = meta.type_order[index];
-    button.style.boxShadow = "inset 3px 0 0 " + typeColor(name, index);
-  });
-  const nextFocus = focusLabel === "search"
-    ? page.querySelector("input[type='search']")
-    : focusLabel
-      ? page.querySelector("select[aria-label='" + focusLabel + "']")
-      : null;
-  if (nextFocus) {
-    nextFocus.focus();
-    if (caret != null && nextFocus.setSelectionRange) nextFocus.setSelectionRange(caret, caret);
-  }
-}
-
-function renderStats(page) {
-  const { meta, stats } = state.site;
-  page.replaceChildren(h("div", { class: "wrap" }, [
-    h("header", { class: "page-head" }, [
-      h("h1", { text: "統計分析" }),
-      h("p", { class: "lead", text: "成交單價、中位數和分位數只用拍成，流標價格不混進來。資料異常的面積和單價也不計。金額四捨五入到元。某一組樣本未滿 5 筆會標出來，只能當參考，不能當成行情。" }),
-      h("p", { class: "sync", text: "資料時間：" + meta.generated_at_text + "。" + meta.scope_text }),
-    ]),
-    priceCard(stats.overview),
-    h("h2", { class: "section-title", text: "資產類型" }),
-    h("p", { class: "note", text: "分類沿用資料裡的資產類型。「一樓商鋪」裡面有些樓層只是房號推算，單價仍只統計該類型的拍成案件。確認過的一樓在下面另列。" }),
-    h("div", { class: "price-grid" }, stats.by_type.map((block) => priceCard(block))),
-    h("h2", { class: "section-title", text: "一樓" }),
-    h("p", { class: "note", text: "只有產權登記樓層就是 1，才叫一樓。從房號推算的標成推算，單獨成組，不併進確認一樓的成交單價。" }),
-    h("div", { class: "stack" }, stats.first_floor.map((block) => priceCard(block))),
-  ]));
-}
-
-function renderInvestigate(page) {
-  const items = state.site.items.filter((item) => item.investigate);
-  const insufficient = state.site.items.filter((item) => item.insufficient);
-  page.replaceChildren(h("div", { class: "wrap" }, [
-    h("header", { class: "page-head" }, [
-      h("h1", { text: "待調查" }),
-      h("p", { class: "lead", text: "待調查是價格看起來有吸引力，但樓層、租金或租約還沒確認的標的，不能當成已經符合條件。" }),
-    ]),
-    h("section", {}, [
-      h("h2", { class: "section-title", text: "待調查名單" }),
-      h("p", { class: "note", text: "共 " + items.length + " 筆。條件還沒核完，不要直接拿去下決定。" }),
-      h("div", { class: "entries" }, items.map((item) => reviewCard(item))),
-    ]),
-    h("section", {}, [
-      h("h2", { class: "section-title", text: "資料不足" }),
-      h("p", { class: "note", text: "這 " + insufficient.length + " 筆連篩選條件都還缺資料，跟待調查分開看。" }),
-      h("div", { class: "entries" }, insufficient.map((item) => reviewCard(item))),
+    h("div", { class: "table-scroll" }, [
+      h("table", { class: "data records" }, [
+        h("thead", {}, [h("tr", {}, [
+          "行政區", "地址 / 地段", "標題", "狀態", "面積（㎡）", "價格 / 單價（元／㎡）", "租金 / 回報率", "處置單位", "出價 / 圍觀 / 報名", "原始連結",
+        ].map((label, index) => h("th", { class: index === 0 ? "label" : index === 1 ? "addr-head" : "", text: label })))]),
+        h("tbody", {}, filtered.map((item) => recordRow(item))),
+      ]),
     ]),
   ]));
 }
 
-function renderRelist(page) {
-  const groups = state.site.relist;
-  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
-  page.replaceChildren(h("div", { class: "wrap" }, [
-    h("header", { class: "page-head" }, [
-      h("h1", { text: "疑似重拍" }),
-      h("p", { class: "lead", text: "疑似重拍是同一處物件的多次拍賣。同一組由早到晚排列。" }),
-      h("p", { class: "note", text: "共 " + groups.length + " 組、" + total + " 場。" }),
+function recordRow(item) {
+  const detail = state.site.details[item.id] || item;
+  const url = safeUrl(detail.url);
+  return h("tr", {}, [
+    h("td", { class: "label", text: item.district || "—" }),
+    h("td", { class: "addr", text: item.address || "—" }),
+    h("td", { class: "title" }, [
+      h("a", { href: "#/item/" + encodeURIComponent(item.id), text: item.title || item.id }),
+      h("div", { class: "badges" }, tagsFor(item)),
     ]),
-    h("div", { class: "stack" }, groups.map((group) => h("article", { class: "card price-card" }, [
-      h("h3", { text: group.group }),
-      h("p", { class: "qtext", text: group.items[0]?.title || "" }),
-      group.note ? h("p", { class: "note", text: group.note }) : null,
-      h("ol", { class: "chain" }, group.items.map((item) => h("li", {}, [
-        h("a", { href: "#/item/" + encodeURIComponent(item.id), text: item.stage + " · " + item.status }),
-        h("span", { text: item.end_date + " · " + item.price_label + " " + item.price_text }),
-      ]))),
-    ]))),
-  ]));
-}
-
-function renderGuide(page) {
-  const meta = state.site.meta;
-  const sections = [
-    ["怎麼找", "拍賣資料庫最上面可以搜編號、標題、地址、法院或小區。三個選單分別是資產類型、拍賣結果（拍成或流標）和資料狀態。點上面的數字卡或彩色分類卡，等於快速篩選。點一筆就進詳細頁。"],
-    ["列表上的數字", "金額是人民幣，寫成 ¥。面積是平方米。沒有讀到的金額或面積寫「未揭露」，沒有讀到的文字寫「—」。缺值不會補 0。拍成顯示成交價，流標顯示流標價。評估比是拍賣價除以評估價。"],
-    ["樓層", "只有產權登記樓層就是 1，才標成一樓。從房號推算出來的，後面會寫「推算」，例如「一樓（推算）」或「10樓（推算）」。樓層還沒確認的寫「—」，不會猜成一樓。資料裡的資產類型如果叫「一樓商鋪」，仍要看樓層那一欄是確認還是推算。"],
-    ["統計分析", "成交單價只用拍成。流標再便宜也不會混進平均和中位數。每一組如果可用樣本不到 5 筆，會出現提醒，那個數字只能參考。確認一樓和推算一樓分開統計。"],
-    ["待調查和疑似重拍", "待調查是價格看起來有吸引力，但樓層、租金或租約還沒核實，不能當成已經符合條件。疑似重拍是同一處物件拍了不只一次，一組裡由早到晚排好。資料不足的列在待調查頁下方，表示連篩選條件都還缺。"],
-    ["資料異常", "有 " + meta.anomaly_count + " 筆的建築面積或單價明顯不合理，多半是把價格當成了平方米。這些標的會標「資料異常」，面積和單價不拿去算統計。編號 1082098229536 的面積原值 4,339,980 就是一筆價格。單價低於每平方米 50 元，或建築面積達到 2 萬平方米，也會這樣處理。"],
-    ["詳細頁", "每一筆把拍賣、位置、樓層、面積、權屬、租約、複核和試算分開列。原始網址會開阿里拍賣的原頁。附件是原網站的檔案連結，圖片是原網站的縮圖。最下面是標的物屬性原文。收益試算是管線算出來的，不是公告條件。"],
-    ["登入", "打開網站要先輸入通行密碼。密碼只在這台瀏覽器解開加密檔，不會上傳。右上角登出會清掉這次登入。密碼由管理員另外保管。"],
-    ["資料會更新", "數字來自內部整理好的 auctions.json。換新檔之後在本機用環境變數裡的密碼重跑加密腳本，再提交加密檔。頁面上的資料時間會跟著變。做法寫在專案的 README。明文不要提交。"],
-  ];
-  page.replaceChildren(h("div", { class: "wrap" }, [
-    h("article", { class: "card pad prose-page" }, [
-      h("h1", { text: "使用說明" }),
-      h("p", { class: "lead", text: "這裡看的是重慶渝北區商業用房的司法拍賣，範圍是結束日在 2026-11-16 以後，車位已經拿掉。這一版共 " + meta.record_count + " 筆，資料時間 " + meta.generated_at_text + "。" }),
-      ...sections.flatMap(([title, body]) => [h("h2", { text: title }), h("p", { text: body })]),
-    ]),
-  ]));
-}
-
-function renderHistory(page) {
-  const meta = state.site.meta;
-  const commits = h("div", { class: "stack", id: "commits" }, [
-    h("p", { class: "note", text: "正在讀取加密檔的提交紀錄…" }),
+    h("td", {}, [statusBadge(item.status)]),
+    h("td", { text: item.area_text || "—" }),
+    h("td", { text: (item.price_label ? item.price_label + " " : "") + (item.price_text || "—") + " · " + unitPriceLine(item) }),
+    h("td", { text: rentLine(item) }),
+    h("td", { text: item.agency || "—" }),
+    h("td", { text: [countOrDash(item.bid_count), countOrDash(item.viewer_count), countOrDash(item.apply_count)].join(" / ") }),
+    h("td", {}, [url ? h("a", { href: url, target: "_blank", rel: "noreferrer noopener", text: "原始頁" }) : "—"]),
   ]);
-  page.replaceChildren(h("div", { class: "wrap" }, [
-    h("header", { class: "page-head" }, [
-      h("h1", { text: "版本紀錄" }),
-      h("p", { class: "lead", text: "目前載入的資料時間是 " + meta.generated_at_text + "，建置時間 " + meta.built_at_text + "。共 " + meta.record_count + " 筆，拍成 " + meta.sold_count + "、流標 " + meta.failed_count + "。" }),
-    ]),
-    h("div", { class: "stack" }, [
-      h("article", { class: "card pad" }, [
-        h("p", { class: "qid", text: "這一版資料" }),
-        h("h2", { text: meta.generated_at_text }),
-        h("p", { text: meta.scope_text }),
-        h("p", { class: "note", text: "待調查 " + meta.investigate_count + " 筆，疑似重拍 " + meta.relist_group_count + " 組，資料異常 " + meta.anomaly_count + " 筆。" }),
-      ]),
-      ...HISTORY.map((entry) => h("article", { class: "card pad" }, [
-        h("p", { class: "qid", text: entry.date }),
-        h("h2", { text: entry.title }),
-        h("p", { text: entry.body }),
-      ])),
-      h("article", { class: "card pad" }, [
-        h("p", { class: "qid", text: "GitHub" }),
-        h("h2", { text: "加密檔提交" }),
-        h("p", { class: "note", text: "下面是 data/auctions.enc.json 的公開提交。內容仍是加密的，這份清單不含明文。" }),
-        commits,
-      ]),
-    ]),
-  ]));
-  loadCommits(commits);
-}
-
-async function loadCommits(box) {
-  try {
-    const url = "https://api.github.com/repos/" + CONFIG.owner + "/" + CONFIG.repo + "/commits?path=" + encodeURIComponent(CONFIG.dataPath) + "&per_page=20";
-    const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
-    if (!response.ok) throw new Error(String(response.status));
-    const commits = await response.json();
-    if (!Array.isArray(commits) || commits.length === 0) {
-      box.replaceChildren(h("p", { class: "note", text: "還沒有讀到加密檔的提交。" }));
-      return;
-    }
-    box.replaceChildren(...commits.map((commit) => {
-      const date = commit.commit?.author?.date || "";
-      const message = String(commit.commit?.message || "").split("\n")[0];
-      const sha = String(commit.sha || "").slice(0, 7);
-      return h("div", { class: "mini-list" }, [
-        h("strong", { text: message || sha }),
-        h("span", { text: [sha, date.slice(0, 10)].filter(Boolean).join(" · ") }),
-      ]);
-    }));
-  } catch {
-    box.replaceChildren(h("p", { class: "note", text: "現在讀不到 GitHub 上的提交紀錄。" }));
-  }
 }
 
 function renderDetail(page) {
   const detail = state.site.details[state.id];
   if (!detail) {
     page.replaceChildren(h("div", { class: "wrap" }, [
-      h("p", { class: "back-row" }, [h("a", { class: "btn sm", href: "#/", text: "返回列表" })]),
+      h("p", { class: "back-row" }, [h("a", { class: "btn sm", href: "#/list", text: "返回列表" })]),
       h("p", { class: "empty", text: "找不到這筆標的。" }),
     ]));
     return;
@@ -554,27 +515,33 @@ function renderDetail(page) {
   const images = (detail.images || []).map(safeUrl).filter(Boolean);
   const attachments = (detail.attachments || []).filter((file) => safeUrl(file.url));
   page.replaceChildren(h("div", { class: "wrap" }, [
-    h("p", { class: "back-row" }, [h("a", { class: "btn sm", href: "#/", text: "返回列表" })]),
+    h("p", { class: "back-row" }, [h("a", { class: "btn sm", href: "#/list", text: "返回列表" })]),
     h("article", { class: "card detail" }, [
       h("div", { class: "entry-top" }, [
         h("span", { class: "qid", text: detail.id }),
         h("span", { class: "badges" }, [
           statusBadge(detail.status),
-          statusBadge(detail.data_status),
-          detail.anomaly ? badge("資料異常", "bad") : null,
-          h("span", { class: "pill", text: detail.stage }),
+          detail.source_label ? badge(detail.source_label, "muted") : null,
+          ...tagsFor(detail),
+          detail.stage ? h("span", { class: "pill", text: detail.stage }) : null,
         ]),
       ]),
       h("h1", { text: detail.title }),
-      h("p", { class: "snippet static", text: [detail.address, detail.court, detail.community].filter(Boolean).join(" · ") }),
+      h("p", { class: "snippet static", text: [detail.district, detail.address, detail.court, detail.community].filter(Boolean).join(" · ") }),
       h("div", { class: "fact-strip" }, [
-        ["price", detail.price_label, detail.price_text],
-        ["unit", "單價", detail.unit_text],
-        ["ratio", "評估比", detail.ratio_text],
-        ["floor", "樓層", detail.floor_label],
-        ["area", "面積", detail.area_text],
-        ["end", "結束", detail.end_date || "—"],
-      ].map(([, label, value]) => h("div", {}, [h("span", { text: label }), h("strong", { text: value })]))),
+        ["行政區", detail.district || "—"],
+        ["地址 / 地段", detail.address || "—"],
+        ["處置單位", detail.agency || "—"],
+        ["委託單位", detail.consignor || "—"],
+        [detail.price_label || "價格", detail.price_text || "—"],
+        ["單價", unitPriceLine(detail)],
+        ["面積", detail.area_text || "—"],
+        ["樓層", detail.floor_label || detail.floor_group || "—"],
+        ["租約", detail.lease_status || "—"],
+        ["租金 / 回報", rentLine(detail)],
+        ["出價 / 圍觀 / 報名", [countOrDash(detail.bid_count), countOrDash(detail.viewer_count), countOrDash(detail.apply_count)].join(" / ")],
+        ["結束", detail.end_date || "—"],
+      ].map(([label, value]) => h("div", {}, [h("span", { text: label }), h("strong", { text: value })]))),
       url
         ? h("p", { class: "link-row" }, [h("a", { class: "btn btn-primary sm", href: url, target: "_blank", rel: "noreferrer noopener", text: "原始網址" })])
         : h("p", { class: "note", text: "原始網址未揭露。" }),
@@ -583,13 +550,13 @@ function renderDetail(page) {
       images.length ? h("section", { class: "section" }, [
         h("h2", { text: "圖片" }),
         h("div", { class: "thumbs" }, images.map((src, index) => h("a", { href: src, target: "_blank", rel: "noreferrer noopener" }, [
-          h("img", { src, alt: detail.title + " 圖片 " + (index + 1), referrerpolicy: "no-referrer" }),
+          h("img", { src, alt: (detail.title || "標的") + " 圖片 " + (index + 1), referrerpolicy: "no-referrer" }),
         ]))),
       ]) : null,
       ...(detail.sections || []).map((section) => h("section", { class: "section" }, [
         h("h2", { text: section.title }),
         section.title === "收益試算" ? h("p", { class: "note", text: "這一段是管線用價格試算的，不是公告上的成交條件。" }) : null,
-        h("dl", { class: "kv" }, section.rows.map((row) => h("div", {}, [
+        h("dl", { class: "kv" }, (section.rows || []).map((row) => h("div", {}, [
           h("dt", { text: row.label }),
           h("dd", { text: row.value }),
         ]))),
@@ -605,11 +572,11 @@ function renderDetail(page) {
       detail.relist ? h("section", { class: "section" }, [
         h("h2", { text: "疑似重拍 " + detail.relist.group }),
         detail.relist.note ? h("p", { class: "note", text: detail.relist.note }) : null,
-        h("ul", { class: "mini-list" }, detail.relist.items.map((item) => h("li", {}, [
+        h("ul", { class: "mini-list" }, (detail.relist.items || []).map((item) => h("li", {}, [
           item.id === detail.id
             ? h("strong", { text: item.title })
             : h("a", { href: "#/item/" + encodeURIComponent(item.id), text: item.title }),
-          h("span", { text: [item.stage, item.status, item.end_date, item.price_label + " " + item.price_text].filter(Boolean).join(" · ") }),
+          h("span", { text: [item.stage, item.status, item.end_date, item.price_label, item.price_text].filter(Boolean).join(" · ") }),
         ]))),
       ]) : null,
       h("section", { class: "section" }, [
@@ -618,7 +585,7 @@ function renderDetail(page) {
           ? h("p", { class: "note", text: "沒有讀到標的物屬性。" })
           : (detail.raw_groups || []).map((group) => h("div", { class: "raw-group" }, [
             h("h3", { text: group.section }),
-            h("dl", { class: "kv" }, group.rows.map((row) => h("div", {}, [
+            h("dl", { class: "kv" }, (group.rows || []).map((row) => h("div", {}, [
               h("dt", { text: row.key }),
               h("dd", { text: row.value }),
             ]))),
@@ -628,22 +595,134 @@ function renderDetail(page) {
   ]));
 }
 
+function renderInvestigate(page) {
+  const items = currentItems().filter((item) => item.investigate);
+  const short = currentItems().filter((item) => item.insufficient);
+  page.replaceChildren(h("div", { class: "wrap" }, [
+    pageHead("待調查", "價格看起來有吸引力，但樓層、租金或租約還沒核完。清單跟著上方的資料來源走。"),
+    h("p", { class: "note", text: "待調查 " + items.length + " 筆，資料不足 " + short.length + " 筆。" }),
+    h("div", { class: "entries" }, items.map(miniEntry)),
+    h("h2", { class: "section-title", text: "資料不足" }),
+    h("div", { class: "entries" }, short.map(miniEntry)),
+  ]));
+}
+
+function renderRelist(page) {
+  const ids = new Set(currentItems().map((item) => item.id));
+  const groups = (state.site.relist || []).filter((group) => (group.items || []).some((item) => ids.has(item.id)));
+  page.replaceChildren(h("div", { class: "wrap" }, [
+    pageHead("疑似重拍", "同一處物件的多次拍賣，由早到晚排列。只列出目前資料來源裡有出現的組。"),
+    h("p", { class: "note", text: "共 " + groups.length + " 組。" }),
+    h("div", { class: "stack" }, groups.map((group) => h("article", { class: "card price-card" }, [
+      h("h3", { text: group.group }),
+      h("p", { class: "qtext", text: group.items[0]?.title || "" }),
+      group.note ? h("p", { class: "note", text: group.note }) : null,
+      h("ol", { class: "chain" }, (group.items || []).map((item) => h("li", {}, [
+        h("a", { href: "#/item/" + encodeURIComponent(item.id), text: (item.stage || "—") + " · " + (item.status || "—") }),
+        h("span", { text: [item.end_date, item.price_label, item.price_text].filter(Boolean).join(" · ") }),
+      ]))),
+    ]))),
+  ]));
+}
+
+function miniEntry(item) {
+  return h("a", { class: "entry", href: "#/item/" + encodeURIComponent(item.id) }, [
+    h("div", { class: "entry-top" }, [
+      h("span", { class: "qid", text: item.id }),
+      statusBadge(item.status),
+    ]),
+    h("h2", { class: "qtext", text: item.title }),
+    h("p", { class: "snippet", text: [item.district, item.address].filter(Boolean).join(" · ") || "—" }),
+    item.flags ? h("p", { class: "snippet", text: item.flags }) : null,
+  ]);
+}
+
+function renderGuide(page) {
+  const paragraphs = [
+    ["資料來源", "上方的開關預設是純資產交易。可以改成司法拍賣（渝北對照），或把兩邊合併。三個分頁都會跟著變，下面已經選好的篩選會留著。黃色說明是這一版資料蓋到哪些區。"],
+    ["一、行政區 × 類型", "先看總場次、拍成、流標和拍成率。成交單價只統計拍成，租賃權不放進元／㎡。一樓和非一樓分開。流拍開價是流標當下的開價單價。樣本不到 5 筆會標未滿 5，只能參考。"],
+    ["二、拍賣公司", "每一列是一個處置單位，附委託單位和涵蓋的行政區。點公司名稱會打開參考資料庫，並且只留這一家。"],
+    ["三、參考資料庫", "地址／地段是獨立的一欄，也可以用它搜尋。租金、單價或回報率沒有讀到時顯示「—」，不會補 0。推算的回報率會標「推算」。點標題進詳細頁，原始網址開阿里拍賣。"],
+    ["樓層與異常", "只有產權登記樓層就是 1，才標一樓。面積或單價明顯不合理的標成資料異常，不進入單價。"],
+  ];
+  page.replaceChildren(h("div", { class: "wrap" }, [
+    h("article", { class: "card pad prose-page" }, [
+      h("h1", { text: "使用說明" }),
+      h("p", { class: "lead", text: "重慶阿里拍賣商業用房資料庫。預設看純資產交易，可切換司法拍賣對照。" }),
+      ...paragraphs.flatMap(([title, body]) => [h("h2", { text: title }), h("p", { text: body })]),
+    ]),
+  ]));
+}
+
+function renderHistory(page) {
+  const meta = state.site.meta || {};
+  const counts = meta.v2 && meta.v2.counts;
+  const countText = counts && typeof counts === "object"
+    ? Object.entries(counts).map(([key, value]) => sourceLabel(key) + " " + countOrDash(typeof value === "object" ? value.total : value)).join("，")
+    : "";
+  const commits = h("div", { id: "commits" }, [h("p", { class: "note", text: "正在讀取加密檔的提交紀錄…" })]);
+  page.replaceChildren(h("div", { class: "wrap" }, [
+    pageHead("版本紀錄", "目前資料時間 " + (meta.generated_at_text || "—") + "。" + (countText ? countText + "。" : "") + "共 " + (meta.record_count ?? "—") + " 筆。"),
+    h("article", { class: "card pad" }, [
+      h("h2", { text: "加密檔提交" }),
+      h("p", { class: "note", text: "下面是 data/auctions.enc.json 的公開提交，內容仍是加密的。" }),
+      commits,
+    ]),
+  ]));
+  loadCommits(commits);
+}
+
+async function loadCommits(box) {
+  try {
+    const url = "https://api.github.com/repos/" + CONFIG.owner + "/" + CONFIG.repo + "/commits?path=" + encodeURIComponent(CONFIG.dataPath) + "&per_page=15";
+    const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
+    if (!response.ok) throw new Error(String(response.status));
+    const commits = await response.json();
+    if (!Array.isArray(commits) || commits.length === 0) {
+      box.replaceChildren(h("p", { class: "note", text: "還沒有讀到加密檔的提交。" }));
+      return;
+    }
+    box.replaceChildren(...commits.map((commit) => h("div", { class: "mini-list" }, [
+      h("strong", { text: String(commit.commit?.message || "").split("\n")[0] || commit.sha.slice(0, 7) }),
+      h("span", { text: [String(commit.sha || "").slice(0, 7), String(commit.commit?.author?.date || "").slice(0, 10)].filter(Boolean).join(" · ") }),
+    ])));
+  } catch {
+    box.replaceChildren(h("p", { class: "note", text: "現在讀不到 GitHub 上的提交紀錄。" }));
+  }
+}
+
 function render() {
   if (!state.site) return;
-  setActiveTab();
-  window.scrollTo(0, 0);
   const page = $("page");
-  if (state.route === "stats") renderStats(page);
+  const focus = captureFocus(page);
+  const routeKey = state.route + "\0" + state.id + "\0" + state.source;
+  if (routeKey !== state.routeKey) {
+    state.routeKey = routeKey;
+    window.scrollTo(0, 0);
+  }
+  setActiveTab();
+  syncSource();
+  if (state.route === "agencies") renderAgencies(page);
+  else if (state.route === "list") renderList(page);
+  else if (state.route === "item") renderDetail(page);
+  else if (state.route === "guide") renderGuide(page);
   else if (state.route === "investigate") renderInvestigate(page);
   else if (state.route === "relist") renderRelist(page);
-  else if (state.route === "guide") renderGuide(page);
   else if (state.route === "history") renderHistory(page);
-  else if (state.route === "item") renderDetail(page);
-  else renderList(page);
+  else renderOverview(page);
+  restoreFocus(page, focus);
 }
 
 function dataUrl() {
   return new URL("../" + CONFIG.dataPath, import.meta.url);
+}
+
+function adoptSource(site) {
+  if (state.sourceReady) return;
+  const saved = sessionStorage.getItem(SOURCE_KEY);
+  const fallback = site.meta?.v2?.default_source_type || "zc";
+  state.source = ["zc", "sf", "all"].includes(saved) ? saved : fallback;
+  state.sourceReady = true;
 }
 
 async function unlock(password) {
@@ -656,10 +735,11 @@ async function unlock(password) {
     if (!response.ok) throw Object.assign(new Error("load"), { code: "load" });
     const blob = await response.json();
     const site = await decryptJson(blob, password);
-    if (!site || !Array.isArray(site.items) || !site.details || !site.stats || !site.meta) {
+    if (!site || !Array.isArray(site.items) || !site.details || !site.meta) {
       throw Object.assign(new Error("bad-format"), { code: "bad-format" });
     }
     state.site = site;
+    adoptSource(site);
     sessionStorage.setItem(PASS_KEY, password);
     setLoginMessage("", "");
     showApp();
@@ -678,15 +758,25 @@ async function unlock(password) {
   }
 }
 
+for (const button of document.querySelectorAll("#source-switch [data-source]")) {
+  button.addEventListener("click", () => {
+    state.source = button.dataset.source;
+    state.sourceReady = true;
+    sessionStorage.setItem(SOURCE_KEY, state.source);
+    syncSource();
+    if (state.site) render();
+  });
+}
+
 $("login-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const password = $("login-password").value;
-  unlock(password);
+  unlock($("login-password").value);
 });
 
 $("logout-btn").addEventListener("click", () => {
   sessionStorage.removeItem(PASS_KEY);
   state.site = null;
+  state.sourceReady = false;
   $("login-password").value = "";
   setLoginMessage("", "");
   showLogin();
@@ -702,5 +792,6 @@ window.addEventListener("hashchange", () => {
 const initial = parseRoute();
 state.route = initial.route;
 state.id = initial.id;
-const saved = sessionStorage.getItem(PASS_KEY) || "";
-if (saved) unlock(saved);
+syncSource();
+const savedPassword = sessionStorage.getItem(PASS_KEY) || "";
+if (savedPassword) unlock(savedPassword);

@@ -424,6 +424,30 @@ function normalizeRecord(raw) {
   for (const [section, rows] of grouped) rawGroups.push({ section, rows });
 
   const ctx = { floor_label: floor, anomaly, anomaly_note: note, url };
+  // v2 passthrough (source toggle, 3-section metrics). Missing values stay null, never 0.
+  const v2 = {
+    source_type: textOrNull(raw.source_type) || "sf",
+    source_label: textOrNull(raw.source_label) || "司法拍賣",
+    district: textOrNull(raw.district) || textOrNull(record["行政區"]),
+    agency: textOrNull(raw.agency),
+    consignor: textOrNull(raw.consignor),
+    lease_status: textOrNull(raw.lease_status) || "未知",
+    is_rental_listing: raw.is_rental_listing === true,
+    floor_group: textOrNull(raw.floor_group) || "未確認",
+    is_first_floor: raw.is_first_floor === true,
+    sold_unit_price: anomaly ? null : positiveOrNull(raw.sold_unit_price),
+    failed_open_unit_price: anomaly ? null : positiveOrNull(raw.failed_open_unit_price),
+    rental_annual_price: positiveOrNull(raw.rental_annual_price),
+    annual_rent: positiveOrNull(raw.annual_rent),
+    monthly_rent: positiveOrNull(raw.monthly_rent),
+    rent_per_sqm_month: positiveOrNull(raw.rent_per_sqm_month),
+    gross_yield: positiveOrNull(raw.gross_yield),
+    yield_is_estimated: raw.yield_is_estimated === true,
+    bid_count: numberOrNull(raw.bid_count),
+    viewer_count: numberOrNull(raw.viewer_count),
+    apply_count: numberOrNull(raw.apply_count),
+    building_area: anomaly ? null : areaRaw,
+  };
   const item = {
     id,
     title,
@@ -453,8 +477,9 @@ function normalizeRecord(raw) {
     area_text: anomaly ? "資料異常" : formatArea(areaRaw),
     flags,
     unconfirmed: textOrNull(record["未確認條件"]) || "",
+    ...v2,
     search: searchBlob([
-      id, title, address, court, community, business, assetType, stage,
+      id, title, address, court, community, business, assetType, stage, v2.agency, v2.district,
       textOrNull(raw.stage), textOrNull(record["詳細地址"]), textOrNull(record["完整標題"]),
     ]),
   };
@@ -482,6 +507,7 @@ function normalizeRecord(raw) {
     end_time: endTime,
     flags,
     relist_group: item.relist_group,
+    ...v2,
     sections: sectionsFor(record, ctx),
     attachments,
     images,
@@ -561,7 +587,7 @@ export function buildSite(raw) {
       product: "星鴻拍賣資料庫",
       district: textOrNull(raw.district) || "渝北區",
       scope: textOrNull(raw.scope) || "結束時間≥2026-11-16，排除車位",
-      scope_text: "重慶渝北區商業用房。結束時間 ≥ 2026-11-16，已排除車位。",
+      scope_text: textOrNull(raw.meta?.coverage_notice) || "重慶渝北區商業用房。結束時間 ≥ 2026-11-16，已排除車位。",
       generated_at: textOrNull(raw.generated_at) || "",
       generated_at_text: generatedAtText(raw.generated_at),
       built_at_text: taipeiNow(),
@@ -573,7 +599,9 @@ export function buildSite(raw) {
       sold_count: items.filter((item) => item.status === "拍成").length,
       failed_count: items.filter((item) => item.status === "流標").length,
       type_order: presentTypes,
+      ...(raw.meta && typeof raw.meta === "object" ? { v2: raw.meta } : {}),
     },
+    ...(raw.metrics && typeof raw.metrics === "object" ? { metrics: raw.metrics } : {}),
     items,
     details,
     relist,
