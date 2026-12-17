@@ -3,8 +3,13 @@ import { decryptJson } from "./crypto.js";
 import {
   asRows,
   countOrDash,
-  dimensionChoices,
+  DISTRICTS,
+  ASSET_TYPES,
+  FLOORS,
+  LEASES,
   filterItems,
+  filterQuad,
+  orderedOptions,
   groupsRows,
   joinField,
   lowSample,
@@ -28,7 +33,7 @@ import {
 const PASS_KEY = "xinghong-auction.sessionPassword";
 const SOURCE_KEY = "xinghong-auction.source";
 const TITLES = {
-  overview: "行政區 × 資產類型",
+  overview: "區域 × 資產類型 × 樓層 × 租約",
   agencies: "拍賣公司",
   list: "參考資料庫",
   item: "標的",
@@ -44,7 +49,8 @@ const state = {
   id: "",
   source: "zc",
   sourceReady: false,
-  dimension: "by_district_class_type",
+  dimension: "by_quad",
+  quad: { district: "", assetType: "", floor: "", lease: "" },
   routeKey: "",
   filters: {
     q: "",
@@ -127,11 +133,14 @@ function statusBadge(status) {
 
 function tagsFor(item) {
   const tags = [];
-  if (item.is_rental_listing) tags.push(badge("租賃權", "amber"));
-  if (item.is_first_floor || item.floor_group === "一樓") tags.push(badge("一樓", "ok"));
-  if (item.lease_status === "已出租") tags.push(badge("已出租", "ok"));
-  else if (item.lease_status === "未出租") tags.push(badge("未出租", "muted"));
-  else if (item.lease_status) tags.push(badge(item.lease_status, "amber"));
+  if (item.is_rental_listing || item.asset_type === "租賃權") tags.push(badge("租賃權", "amber"));
+  const floor = item.floor_group || (item.is_first_floor ? "1樓" : "");
+  if (floor) tags.push(badge(floor, floor === "1樓" || floor === "一樓" ? "ok" : "muted"));
+  if (item.lease_status) {
+    const leased = item.lease_status === "有租約" || item.lease_status === "已出租";
+    const vacant = item.lease_status === "無租約" || item.lease_status === "未出租";
+    tags.push(badge(item.lease_status, leased ? "ok" : vacant ? "muted" : "amber"));
+  }
   if (item.anomaly) tags.push(badge("資料異常", "bad"));
   return tags;
 }
@@ -241,8 +250,11 @@ function renderOverview(page) {
   const bucket = metricsFor(state.site, state.source);
   const overall = bucket.overall || {};
   const section1 = bucket.section1 || {};
-  const choices = dimensionChoices(section1);
-  if (!choices.some((choice) => choice.key === state.dimension)) state.dimension = choices[0]?.key || "by_district";
+  if (state.dimension !== "by_quad" && state.dimension !== "by_district") {
+    state.dimension = section1.primary === "by_district" ? "by_district" : "by_quad";
+  }
+  const quadRows = asRows(section1.by_quad);
+  const shown = state.dimension === "by_quad" ? filterQuad(quadRows, state.quad) : asRows(section1.by_district);
   const sold = statView(overall.sold_unit);
   const soldFirst = statView(overall.sold_unit_first_floor);
   const soldOther = statView(overall.sold_unit_non_first_floor);
@@ -252,7 +264,7 @@ function renderOverview(page) {
   const yieldStat = statView(overall.gross_yield);
 
   page.replaceChildren(h("div", { class: "wrap wide" }, [
-    pageHead("一、行政區 × 資產類型", "單位是平方米，單價是人民幣元／㎡。成交單價只算拍成，並且不含租賃權。流拍開價只算流標。租金未知顯示「—」，不顯示 0。樣本未滿 5 筆會標出來。"),
+    pageHead("一、區域 × 資產類型 × 樓層 × 租約", "依 區域 × 資產類型 × 樓層 × 有無帶租約 分類。單位是平方米，單價是人民幣元／㎡。成交單價只算拍成，並且不含租賃權。未知顯示「—」，不顯示 0。樣本未滿 5 筆會標出來。點四維列會打開參考資料庫，並套上同一組條件。"),
     coverageBanner(),
     h("div", { class: "kpis" }, [
       kpi("總場次", countOrDash(overall.total), "租賃權 " + countOrDash(overall.rental_listing_count)),
@@ -268,13 +280,65 @@ function renderOverview(page) {
       kpi("年化回報率中位數", yieldText(yieldStat.median) + (overall.yield_is_estimated && yieldText(yieldStat.median) !== "—" ? " 推算" : ""), statNote(overall.gross_yield, (overall.yield_is_estimated ? "推算 · " : "") + "平均 " + yieldText(yieldStat.mean)), lowSample(overall.gross_yield)),
       kpi("平均出價／圍觀／報名", [countOrDash(scalar(overall.avg_bids)), countOrDash(scalar(overall.avg_views)), countOrDash(scalar(overall.avg_signups))].join(" / ")),
     ]),
-    h("div", { class: "pills", role: "tablist", "aria-label": "統計分組" }, choices.map((choice) => h("button", {
+    h("div", { class: "pills", role: "tablist", "aria-label": "統計分組" }, [
+      ["by_quad", "四維組合（區域×類型×樓層×租約）"],
+      ["by_district", "區域小計"],
+    ].map(([key, label]) => h("button", {
       type: "button",
-      class: state.dimension === choice.key ? "active" : "",
-      onclick: () => { state.dimension = choice.key; render(); },
-    }, [choice.label]))),
-    metricsTable(asRows(section1[state.dimension]), state.dimension),
+      class: state.dimension === key ? "active" : "",
+      onclick: () => { state.dimension = key; render(); },
+    }, [label]))),
+    state.dimension === "by_quad" ? quadFilters(quadRows) : null,
+    h("p", { class: "count-line", text: "符合 " + shown.length + " 組" }),
+    metricsTable(shown, state.dimension),
   ]));
+}
+
+function quadFilters(rows) {
+  const set = (key) => (value) => { state.quad[key] = value; render(); };
+  return h("section", { class: "card filters" }, [
+    h("div", { class: "filter-actions" }, [
+      selectBox("q-district", "所有區域", state.quad.district, orderedOptions(DISTRICTS, rows, "district").map((value) => ({ value, label: value })), set("district")),
+      selectBox("q-type", "所有資產類型", state.quad.assetType, orderedOptions(ASSET_TYPES, rows, "asset_type").map((value) => ({ value, label: value })), set("assetType")),
+      selectBox("q-floor", "所有樓層", state.quad.floor, orderedOptions(FLOORS, rows, "floor_group").map((value) => ({ value, label: value })), set("floor")),
+      selectBox("q-lease", "有無帶租約", state.quad.lease, orderedOptions(LEASES, rows, "lease_status").map((value) => ({ value, label: value })), set("lease")),
+      h("button", {
+        type: "button",
+        class: "btn sm",
+        onclick: () => {
+          state.quad = { district: "", assetType: "", floor: "", lease: "" };
+          render();
+        },
+      }, ["清除條件"]),
+    ]),
+  ]);
+}
+
+function openQuad(row) {
+  state.filters.district = row.district || "";
+  state.filters.assetType = row.asset_type || "";
+  state.filters.floor = row.floor_group || "";
+  state.filters.lease = row.lease_status || "";
+  state.filters.assetClass = "";
+  state.filters.status = "";
+  state.filters.rental = "";
+  state.filters.agency = "";
+  state.filters.q = "";
+  if ((location.hash || "#/") === "#/list") render();
+  else location.hash = "#/list";
+}
+
+function quadCell(row) {
+  const leaseOn = row.lease_status === "有租約";
+  return h("span", { class: "quad-label" }, [
+    h("span", { text: row.district || "—" }),
+    " × ",
+    h("span", { text: row.asset_type || "—" }),
+    " × ",
+    h("span", { class: "tag-floor", text: row.floor_group || "—" }),
+    " × ",
+    h("span", { class: "tag-lease" + (leaseOn ? " on" : ""), text: row.lease_status || "—" }),
+  ]);
 }
 
 function scalar(value) {
@@ -338,8 +402,12 @@ function metricsTable(rows, dimension) {
         const text = yieldText(value);
         return text !== "—" && row.yield_is_estimated ? text + " 推算" : text;
       };
-      body.append(h("tr", {}, [
-        h("td", { class: "label", text: rowHeading(row) }),
+      const clickable = dimension === "by_quad";
+      body.append(h("tr", {
+        class: clickable ? "quad" : "",
+        onclick: clickable ? () => openQuad(row) : null,
+      }, [
+        h("td", { class: "label" }, [clickable ? quadCell(row) : rowHeading(row)]),
         h("td", { text: countOrDash(row.total) }),
         h("td", { text: countOrDash(row.sold) }),
         h("td", { text: countOrDash(row.failed) }),
@@ -463,8 +531,8 @@ function renderList(page) {
         selectBox("f-class", "所有資產大類", state.filters.assetClass, uniqueSorted(pool, "asset_class").map((value) => ({ value, label: value })), set("assetClass")),
         selectBox("f-type", "所有資產類型", state.filters.assetType, uniqueSorted(pool, "asset_type").map((value) => ({ value, label: value })), set("assetType")),
         selectBox("f-status", "所有狀態", state.filters.status, ["拍成", "流標", "其他"].map((value) => ({ value, label: value })), set("status")),
-        selectBox("f-lease", "有無帶租約", state.filters.lease, ["已出租", "未出租", "未知"].map((value) => ({ value, label: value })), set("lease")),
-        selectBox("f-floor", "所有樓層", state.filters.floor, ["一樓", "非一樓", "未確認"].map((value) => ({ value, label: value })), set("floor")),
+        selectBox("f-lease", "有無帶租約", state.filters.lease, LEASES.map((value) => ({ value, label: value })), set("lease")),
+        selectBox("f-floor", "所有樓層", state.filters.floor, FLOORS.map((value) => ({ value, label: value })), set("floor")),
         selectBox("f-rental", "租賃權", state.filters.rental, [{ value: "only", label: "只看租賃權" }, { value: "exclude", label: "排除租賃權" }], set("rental")),
         selectBox("f-agency", "所有拍賣公司", state.filters.agency, uniqueSorted(pool, "agency").map((value) => ({ value, label: value })), set("agency")),
       ]),
@@ -640,7 +708,7 @@ function miniEntry(item) {
 function renderGuide(page) {
   const paragraphs = [
     ["資料來源", "上方的開關預設是純資產交易。可以改成司法拍賣（渝北對照），或把兩邊合併。三個分頁都會跟著變，下面已經選好的篩選會留著。黃色說明是這一版資料蓋到哪些區。"],
-    ["一、行政區 × 類型", "先看總場次、拍成、流標和拍成率。成交單價只統計拍成，租賃權不放進元／㎡。一樓和非一樓分開。流拍開價是流標當下的開價單價。樣本不到 5 筆會標未滿 5，只能參考。"],
+    ["一、分類統計", "預設是區域 × 資產類型 × 樓層 × 有無帶租約。可以用四個選單縮小，或改看區域小計。點一列會到參考資料庫，並套上同一組條件。成交單價只統計拍成，租賃權不放進元／㎡。樣本不到 5 筆會標未滿 5。"],
     ["二、拍賣公司", "每一列是一個處置單位，附委託單位和涵蓋的行政區。點公司名稱會打開參考資料庫，並且只留這一家。"],
     ["三、參考資料庫", "地址／地段是獨立的一欄，也可以用它搜尋。租金、單價或回報率沒有讀到時顯示「—」，不會補 0。推算的回報率會標「推算」。點標題進詳細頁，原始網址開阿里拍賣。"],
     ["樓層與異常", "只有產權登記樓層就是 1，才標一樓。面積或單價明顯不合理的標成資料異常，不進入單價。"],

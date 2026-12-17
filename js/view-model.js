@@ -4,6 +4,28 @@ export const SOURCES = [
   ["all", "全部合併"],
 ];
 
+export const FLOORS = ["1樓", "非1樓", "樓層未明"];
+export const LEASES = ["有租約", "無租約", "未知"];
+export const ASSET_TYPES = ["商鋪", "辦公", "商業公寓", "酒店", "其他用房", "租賃權", "其他資產"];
+export const DISTRICTS = ["渝北區", "沙坪壩區", "九龍坡區", "巴南區"];
+
+export function orderedOptions(preferred, rows, key) {
+  const present = new Set((rows || []).map((row) => row[key]).filter(Boolean));
+  const ordered = preferred.filter((value) => present.has(value));
+  for (const value of present) if (!ordered.includes(value)) ordered.push(value);
+  return ordered;
+}
+
+export function filterQuad(rows, filters = {}) {
+  return (rows || []).filter((row) => {
+    if (filters.district && row.district !== filters.district) return false;
+    if (filters.assetType && row.asset_type !== filters.assetType) return false;
+    if (filters.floor && row.floor_group !== filters.floor) return false;
+    if (filters.lease && row.lease_status !== filters.lease) return false;
+    return true;
+  });
+}
+
 export const DIMENSIONS = [
   ["by_district_class_type", "行政區 × 資產大類 × 資產類型"],
   ["by_district_lease", "行政區 × 有無帶租約"],

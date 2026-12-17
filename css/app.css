@@ -506,6 +506,19 @@ table.data tr.group-row th {
   padding: 0;
 }
 .addr-head, td.addr { box-shadow: inset 3px 0 0 #e8a838; }
+tr.quad { cursor: pointer; }
+tr.quad:hover td { background: #fffaf4; }
+.quad-label { line-height: 1.7; }
+.tag-floor, .tag-lease {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.tag-floor { background: #e5f3df; color: #2c7a45; }
+.tag-lease { background: #eee8df; color: #6d645b; }
+.tag-lease.on { background: #f8efd4; color: #8a6230; }
 
 .filter-actions { flex-wrap: wrap; }
 .filter-actions select { min-width: 148px; flex: 1 1 148px; }

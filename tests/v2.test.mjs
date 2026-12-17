@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildSite } from "../scripts/site-data.mjs";
 import {
   filterItems,
+  filterQuad,
   moneyOrDash,
   perSqm,
   rateText,
@@ -20,7 +21,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 test("committed envelope is v2 ciphertext, not plaintext", () => {
   const bytes = readFileSync(path.join(root, "data", "auctions.enc.json"));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  assert.equal(digest, "6f81fa6950a7083b5dd4335e667040e2b51899fff68eeceac58db8773f61da10");
+  assert.equal(digest, "2312cb283727282dd6d9b1c851d5d5caf5f3fd20bc773d26d18538e4ebf44975");
   const blob = JSON.parse(bytes.toString("utf8"));
   assert.equal(blob.format, "xinghong-auction-enc-v1");
   assert.equal(blob.kdf, "PBKDF2");
@@ -154,4 +155,12 @@ test("v2 fields and metrics pass through, and unknown money stays null", () => {
   assert.equal(filterItems(site.items, { q: "楊家坪" }).length, 1);
   assert.equal(filterItems(site.items, { agency: "乙拍賣", lease: "未知", floor: "一樓" })[0].id, "sf1");
   assert.equal(filterItems(sourceItems(site.items, "zc"), { district: "渝北區" }).length, 0);
+  const quad = [
+    { district: "渝北區", asset_type: "商鋪", floor_group: "1樓", lease_status: "有租約", label: "渝北區 × 商鋪 × 1樓 × 有租約" },
+    { district: "渝北區", asset_type: "辦公", floor_group: "非1樓", lease_status: "無租約" },
+    { district: "巴南區", asset_type: "商鋪", floor_group: "樓層未明", lease_status: "未知" },
+  ];
+  assert.equal(filterQuad(quad, { district: "渝北區", assetType: "商鋪", floor: "1樓", lease: "有租約" }).length, 1);
+  assert.equal(filterQuad(quad, { floor: "樓層未明" })[0].district, "巴南區");
+  assert.equal(filterItems([{ floor_group: "1樓", lease_status: "有租約", search: "" }], { floor: "1樓", lease: "有租約" }).length, 1);
 });
