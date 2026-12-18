@@ -21,7 +21,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 test("committed envelope is v2 ciphertext, not plaintext", () => {
   const bytes = readFileSync(path.join(root, "data", "auctions.enc.json"));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  assert.equal(digest, "2312cb283727282dd6d9b1c851d5d5caf5f3fd20bc773d26d18538e4ebf44975");
+  assert.equal(digest, "fc8d415c89992bbc7cffe9190ef1873afcb0198f01d7d5a00909c4b3f4af4d94");
   const blob = JSON.parse(bytes.toString("utf8"));
   assert.equal(blob.format, "xinghong-auction-enc-v1");
   assert.equal(blob.kdf, "PBKDF2");
